@@ -1,11 +1,13 @@
 {
   "name": "nexora",
   "version": "1.0.0",
-  "description": "",
+  "description": "NEXORA business analytics portfolio demo",
   "scripts": {
     "dev": "next dev --webpack",
     "build": "next build --webpack",
     "lint": "eslint app",
+    "test": "node --test tests/management.mjs tests/workspaces.mjs tests/transfer.mjs tests/release.mjs",
+    "build:pages": "node scripts/build-pages.mjs",
     "start": "next start",
     "typecheck": "tsc --noEmit"
   },

@@ -1,0 +1,1 @@
+create index preference_actor on nexora.preferences(workspace_id,acting);

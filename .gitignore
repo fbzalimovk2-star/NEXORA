@@ -4,3 +4,19 @@ out/
 *.tsbuildinfo
 .env*
 next-env.d.ts
+!.env.example
+supabase/.temp/
+
+# Local releases and private material
+.pages/
+*.pem
+*.key
+*.p12
+*.pfx
+*.clixml
+*.[Ee][Nn][Vv].*
+!.env.example
+*.[Ee][Nn][Vv]
+*[Mm]otion[Ss]ites*
+*[Pp][Rr][Oo][Mm][Pp][Tt]*
+*[Vv]ineyard-[Oo]ps*

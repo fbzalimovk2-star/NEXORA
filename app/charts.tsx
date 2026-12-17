@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { memo, useMemo, useState } from "react";
 import {
   AreaChart,
   Area,
@@ -25,31 +25,33 @@ import { metrics, fmt, label, usd, num, plans, Report, period } from "./data";
 
 type Pair = { r: Report; p: Report };
 const icons = [CircleDollarSign, RefreshCw, Users, ChartNoAxesCombined];
-export function Stats({ r, p }: Pair) {
+export const Stats = memo(function Stats({ r, p }: Pair) {
+  const daily = r.days.map((d) =>
+    d.events.reduce(
+      (sum, e) => sum + Number(e.type === "Subscription canceled"),
+      0,
+    ),
+  );
+  const cancellations: number[] = [];
+  let rolling = 0;
+  for (const [i, d] of r.days.entries()) {
+    rolling += daily[i] - (daily[i - 7] ?? 0);
+    cancellations.push((rolling * 100) / (d.active || 1));
+  }
   return (
     <div className="stats">
       {metrics.map((m, i) => {
         const Icon = icons[i],
           v = r.values[i],
           old = p.values[i],
-          change = i === 3 ? v - old : ((v - old) * 100) / old;
+          change = i === 3 ? v - old : ((v - old) * 100) / (old || 1);
         const Arrow = change >= 0 ? ArrowUpRight : ArrowDownRight;
-        const trend = r.days.map(
-          (d, j) =>
-            [
-              d.revenue,
-              d.mrr,
-              d.active,
-              (r.days
-                .slice(Math.max(0, j - 6), j + 1)
-                .reduce(
-                  (a, b) => a + b.events.filter((e) => !e.amount).length,
-                  0,
-                ) /
-                d.active) *
-                100,
-            ][i],
-        );
+        const trend =
+          i === 3
+            ? cancellations
+            : r.days.map((d) =>
+                i === 0 ? d.revenue : i === 1 ? d.mrr : d.active,
+              );
         const low = Math.min(...trend),
           span = Math.max(...trend) - low || 1;
         const points = trend.map((t, k) => [
@@ -93,11 +95,18 @@ export function Stats({ r, p }: Pair) {
             </div>
             <strong>{fmt(v, i)}</strong>
             <div className="change">
-              <span className={change < 0 !== (i === 3) ? "bad" : ""}>
-                <Arrow size={14} />
-                {num(Math.abs(+change.toFixed(i === 3 ? 2 : 1)))}
-                {i === 3 ? " pp" : "%"}
-              </span>{" "}
+              {!old && i !== 3 ? (
+                <span>{v ? "New" : "—"}</span>
+              ) : (
+                <span className={change < 0 !== (i === 3) ? "bad" : ""}>
+                  <Arrow size={14} />
+                  <span className="sr-only">
+                    {change < 0 ? "Down " : change > 0 ? "Up " : "Unchanged "}
+                  </span>
+                  {num(Math.abs(+change.toFixed(i === 3 ? 2 : 1)))}
+                  {i === 3 ? " pp" : "%"}
+                </span>
+              )}{" "}
               vs prev. period
             </div>
             <svg
@@ -126,51 +135,64 @@ export function Stats({ r, p }: Pair) {
       })}
     </div>
   );
-}
-export function Trend({ r, p, metric = 0 }: Pair & { metric?: number }) {
+});
+export const Trend = memo(function Trend({
+  r,
+  p,
+  metric = 0,
+  drill,
+}: Pair & { drill: (s: number, e: number) => void; metric?: number }) {
   const [weekly, setWeekly] = useState(false),
     [big, expand] = useState(false),
     [focus, setFocus] = useState<number | null>(null),
     [compare, toggle] = useState(true);
   const step = weekly && r.days.length >= 14 ? 7 : 1;
-  function series(t: Report) {
-    return t.days
-      .filter((_, i) => i % step === 0)
-      .map((d, i) => {
-        const block = t.days.slice(i * step, i * step + step),
-          end = block.at(-1)!;
-        return {
-          name: label(d.day),
-          range: label(d.day) + (step > 1 ? " – " + label(end.day) : ""),
-          value:
-            metric === 0
-              ? block.reduce((s, b) => s + b.revenue, 0)
-              : metric === 1
-                ? end.mrr
-                : end.active,
-        };
-      });
-  }
-  const prior = series(p),
-    data = series(r).map((d, i) => ({ ...d, previous: prior[i].value }));
+  const { data, lo, hi, ticks } = useMemo(() => {
+    function series(t: Report) {
+      return t.days
+        .filter((_, i) => i % step === 0)
+        .map((d, i) => {
+          const block = t.days.slice(i * step, i * step + step),
+            end = block.at(-1)!;
+          return {
+            name: label(d.day),
+            range: label(d.day) + (step > 1 ? " – " + label(end.day) : ""),
+            value:
+              metric === 0
+                ? block.reduce((s, b) => s + b.revenue, 0)
+                : metric === 1
+                  ? end.mrr
+                  : end.active,
+          };
+        });
+    }
+    const prior = series(p),
+      data = series(r).map((d, i) => ({ ...d, previous: prior[i].value }));
+    const [min, max] = [
+      Math.min(...data.flatMap((d) => [d.previous, d.value])),
+      Math.max(...data.flatMap((d) => [d.previous, d.value])),
+    ];
+    const delta = Math.max(1, (max - min) / 4),
+      base = 10 ** Math.floor(Math.log10(delta)),
+      unit = Math.ceil(delta / base) * base;
+    const lo = Math.max(0, Math.floor((min - unit * 0.2) / unit) * unit),
+      hi = Math.ceil((max + unit * 0.35) / unit) * unit;
+    const ticks = Array.from(
+      { length: (hi - lo) / unit + 1 },
+      (_, i) => lo + unit * i,
+    );
+    return { data, lo, hi, ticks };
+  }, [r, p, metric, step]);
   const idx =
       focus !== null && data[focus]
         ? focus
         : Math.floor((data.length - 1) * 0.66),
     point = data[idx];
-  const [min, max] = [
-    Math.min(...data.flatMap((d) => [d.previous, d.value])),
-    Math.max(...data.flatMap((d) => [d.previous, d.value])),
-  ];
-  const delta = Math.max(1, (max - min) / 4),
-    base = 10 ** Math.floor(Math.log10(delta)),
-    unit = Math.ceil(delta / base) * base;
-  const lo = Math.max(0, Math.floor((min - unit * 0.2) / unit) * unit),
-    hi = Math.ceil((max + unit * 0.35) / unit) * unit;
-  const ticks = Array.from(
-    { length: (hi - lo) / unit + 1 },
-    (_, i) => lo + unit * i,
-  );
+  function inspect(i: number) {
+    if (!data[i]) return;
+    const day = r.s + i * step;
+    drill(day, Math.min(r.e, day + step - 1));
+  }
   return (
     <section
       className={"panel trend " + (big ? "wide" : "")}
@@ -225,9 +247,14 @@ export function Trend({ r, p, metric = 0 }: Pair & { metric?: number }) {
       </div>
       <div
         className="plot"
+        role="group"
         tabIndex={0}
-        aria-label="Use arrow keys to inspect values"
+        aria-label="Use arrow keys to inspect values and Enter for details"
         onKeyDown={(e) => {
+          if (e.key === "Enter") {
+            e.preventDefault();
+            inspect(idx);
+          }
           if (["ArrowLeft", "ArrowRight"].includes(e.key)) {
             e.preventDefault();
             setFocus(
@@ -239,7 +266,12 @@ export function Trend({ r, p, metric = 0 }: Pair & { metric?: number }) {
           }
         }}
       >
-        <ResponsiveContainer width="100%" height="100%" minWidth={0}>
+        <ResponsiveContainer
+          width="100%"
+          height="100%"
+          minWidth={0}
+          debounce={60}
+        >
           <AreaChart
             data={data}
             accessibilityLayer={false}
@@ -248,7 +280,7 @@ export function Trend({ r, p, metric = 0 }: Pair & { metric?: number }) {
               if (e.activeTooltipIndex != null) setFocus(+e.activeTooltipIndex);
             }}
             onClick={(e) => {
-              if (e.activeTooltipIndex != null) setFocus(+e.activeTooltipIndex);
+              if (e.activeTooltipIndex != null) inspect(+e.activeTooltipIndex);
             }}
             onMouseLeave={() => setFocus(null)}
           >
@@ -325,6 +357,8 @@ export function Trend({ r, p, metric = 0 }: Pair & { metric?: number }) {
         <div className="overlay">
           <div
             className="tip"
+            aria-live="polite"
+            aria-atomic="true"
             style={{
               left: (idx / (data.length - 1)) * 100 + "%",
               top: ((hi - point.value) / (hi - lo)) * 100 + "%",
@@ -338,7 +372,7 @@ export function Trend({ r, p, metric = 0 }: Pair & { metric?: number }) {
                 ")",
             }}
           >
-            <div>{point.range}</div>
+            <div>{point.range} ↗</div>
             <b>{fmt(point.value, metric)}</b>
             {compare && <div>{fmt(point.previous, metric)} prev.</div>}
           </div>
@@ -346,7 +380,7 @@ export function Trend({ r, p, metric = 0 }: Pair & { metric?: number }) {
       </div>
     </section>
   );
-}
+});
 
 export function Mix({ r }: { r: Report }) {
   const [hover, set] = useState(-1),
@@ -378,7 +412,8 @@ export function Mix({ r }: { r: Report }) {
         <svg viewBox="0 0 200 200">
           {values.map((v, i) => {
             const start =
-              (values.slice(0, i).reduce((a, b) => a + b, 0) / total) * 360;
+              (values.slice(0, i).reduce((a, b) => a + b, 0) / (total || 1)) *
+              360;
             return (
               <circle
                 key={i}
@@ -389,7 +424,9 @@ export function Mix({ r }: { r: Report }) {
                 fill="none"
                 stroke={"var(--plan" + i + ")"}
                 strokeWidth={hover === i ? 27 : 22}
-                strokeDasharray={Math.max(0, (v / total) * 360 - 3) + " 360"}
+                strokeDasharray={
+                  Math.max(0, (v / (total || 1)) * 360 - 3) + " 360"
+                }
                 transform={"rotate(" + (start - 89) + " 100 100)"}
                 onMouseEnter={() => set(i)}
                 onMouseLeave={() => set(-1)}
@@ -423,7 +460,7 @@ export function Mix({ r }: { r: Report }) {
           <i style={{ background: "var(--plan" + i + ")" }} />
           {name}
           <b>{format(values[i])}</b>
-          <span>{((values[i] / total) * 100).toFixed(1)}%</span>
+          <span>{((values[i] / (total || 1)) * 100).toFixed(1)}%</span>
         </div>
       ))}
     </section>
